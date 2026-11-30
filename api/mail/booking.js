@@ -562,6 +562,9 @@ app.get(
           carrier:
             props["선사"]?.select?.name || "-",
 
+          route: getRichText(props["ROUTE"]),
+          remark: getRichText(props["REMARK(공시용)"]),
+
           dr20:
             props["20DR 최종"]?.formula?.number || 0,
 
