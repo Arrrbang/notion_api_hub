@@ -1,4 +1,3 @@
-const { readPort, matchesPoe } = require('../shared/ports');
 /**
  * DEST_RATE 비용 조회: 지역·업체·화물타입·POE·컨테이너 타입은 각각 독립 조건입니다.
  * 해당 행의 다중선택 값이 비어 있으면 그 조건만 면제하고, 값이 있으면 일치해야 합니다.
@@ -193,6 +192,19 @@ function calcConsoleAmount(props, cbm) {
 
 function computeAmount(props, type, cbm, selectedRegion) {
   type=normalizeContainerType(type);
+  // 기본 세 타입 외에는 계산식을 먼저 적용합니다. 천 단위 쉼표가 있는 단일 금액도 허용합니다.
+  const rawFormula = getTitle(props, FORMULA_PROP);
+  if (!['20FT', '40HC', 'CONSOLE'].includes(type.toUpperCase()) && rawFormula.trim()) {
+    const text = rawFormula.trim();
+    const fixedAmount = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(text)
+      ? Number(text.replace(/,/g, '')) : undefined;
+    if (Number.isFinite(fixedAmount)) return fixedAmount;
+    let code = applyRegionFormula(text, selectedRegion || '', undefined, cbm);
+    code = applyTypeFormula(code, type);
+    let formulaAmount = evalRangeFormula(code, cbm);
+    if (!Number.isFinite(formulaAmount)) formulaAmount = evalFormula(code, { cbm });
+    if (Number.isFinite(formulaAmount)) return formulaAmount;
+  }
   // 1. ✨ 가장 먼저 요청된 타입(20FT 또는 40HC) 자체의 속성값이 있는지 확인하고, 있으면 즉시 최우선 반환합니다.
   if (type === '20FT' || type === '40HC') {
     const directVal = getNumberFromProp(props[type]);
@@ -202,7 +214,6 @@ function computeAmount(props, type, cbm, selectedRegion) {
   }
 
   // 2. 20FT/40HC 직접 값이 없을 경우, 기존의 CBM 직접 입력(1~28) 또는 동적 CBM 계산을 수행합니다.
-  const rawFormula = getTitle(props, FORMULA_PROP);
   const dynamicAmount = getDynamicCbmAmount(props, cbm, rawFormula);
   if (dynamicAmount !== undefined) return dynamicAmount;
 
@@ -411,8 +422,7 @@ async function resolveTariffSelection(query) {
       if(!tariffId) throw Object.assign(new Error('타리프 DB ID를 확인해 주세요.'),{status:422});
       const port=(await queryAll(PORT_ID)).find(p=>normalizeId(p.id)===normalizeId(portId));
       if(!port) throw Object.assign(new Error('도착항구를 찾지 못했습니다.'),{status:404});
-      const portInfo=readPort(port.properties);
-      const portCode=portInfo.rateCodes.join(',');
+      const portCode=getTitle(port.properties,'PORT CODE');
       const pages=await queryAll(tariffId);
       const matched=pages.filter(page=>{
         const p=page.properties || {};
@@ -423,17 +433,17 @@ async function resolveTariffSelection(query) {
         return allows(REGION_PROP,value=>value===region)
           && allows(COMPANY_PROP,value=>value===company)
           && allows(CARGO_PROP,value=>value===cargo)
-          && allows(POE_PROP,value=>matchesPoe(portInfo.baseCodes,value))
+          && allows(POE_PROP,value=>portCode.includes(value))
           && allows(CONTAINER_TYPE_PROP,value=>normalizeContainerType(value)===type);
       });
 
-  return {params,master,port,portCode,portInfo,matched,tariffId};
+  return {params,master,port,portCode,matched};
 }
 module.exports = function registerDestTableRoutes(app) {
   app.get('/api/dest-rate/table', async (req,res) => {
     try {
       res.set('Cache-Control','no-store');
-      const {params,master,port,portCode,portInfo,matched,tariffId}=await resolveTariffSelection(req.query);
+      const {params,master,port,portCode,matched}=await resolveTariffSelection(req.query);
       const {region,company,cargo,type}=params;
       const cbm=Number(params.cbm);
       const rows=matched.map(page=>{
@@ -446,16 +456,8 @@ module.exports = function registerDestTableRoutes(app) {
       const currencies=[...new Set(rows.filter(r=>Number.isFinite(r[type])&&!['TAX','OTC'].includes(r.rowType.toUpperCase())).map(r=>r.currency).filter(Boolean))];
       if(currencies.length>1) return res.status(422).json({ok:false,error:`서로 다른 통화(${currencies.join(', ')})의 비용이 포함되어 있습니다. 타리프 통화를 통일해 주세요.`});
       const currency=currencies[0] || rows.find(r=>r.currency)?.currency || 'USD';
-      let tariffDescription='', tariffDescriptionUnavailable=false;
-      try {
-        const {data}=await axios.get(`https://api.notion.com/v1/databases/${tariffId}`,{headers:notionHeaders(),timeout:5000});
-        tariffDescription=(Array.isArray(data.description)?data.description:[]).map(item=>item.plain_text ?? item.text?.content ?? '').join('');
-      } catch(error) {
-        tariffDescriptionUnavailable=true;
-        console.error('[dest_table description]',error.response?.status || error.code || error.message);
-      }
       res.json({ok:true,country:getTitle(master.properties,'나라명'),region,company,cargo,
-        poe:getTitle(port.properties,'PORT NAME'),portCode,baseCodes:portInfo.baseCodes,pols:portInfo.pols,type,cbm,rows,currency,tariffDescription,tariffDescriptionUnavailable});
+        poe:getTitle(port.properties,'PORT NAME'),portCode,type,cbm,rows,currency});
     } catch(e) {
       console.error('[dest_table]',e.response?.status||e.code||e.message);
       res.status(e.status || 500).json({ok:false,error:e.status ? e.message : '비용 조회에 실패했습니다. DB 권한과 속성 및 계산식을 확인해 주세요.'});
