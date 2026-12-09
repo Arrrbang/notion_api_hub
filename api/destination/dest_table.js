@@ -192,7 +192,12 @@ function calcConsoleAmount(props, cbm) {
 
 function computeAmount(props, type, cbm, selectedRegion) {
   type=normalizeContainerType(type);
-  // 기본 세 타입 외에는 계산식을 먼저 적용합니다. 천 단위 쉼표가 있는 단일 금액도 허용합니다.
+  // 새 타입은 선택한 이름과 같은 노션 숫자 속성을 최우선으로 사용합니다.
+  if (!['20FT', '40HC', 'CONSOLE'].includes(type.toUpperCase())) {
+    const directVal = getNumberFromProp(props[type]);
+    if (Number.isFinite(directVal)) return directVal;
+  }
+  // 같은 이름의 숫자 값이 없으면 기존 새 타입 계산식 처리를 유지합니다.
   const rawFormula = getTitle(props, FORMULA_PROP);
   if (!['20FT', '40HC', 'CONSOLE'].includes(type.toUpperCase()) && rawFormula.trim()) {
     const text = rawFormula.trim();
