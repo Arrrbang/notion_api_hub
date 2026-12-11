@@ -150,6 +150,7 @@ registerGetHistoryItemRoutes(app);
 registerDeleteHistoryRoutes(app);
 registerSalesHomeRoutes(app);
 registerOpsHomeRoutes(app);
+app.get('/api/consolemaker/orders', require('./consolemaker/orders'));
 registerHomeNoticeRoutes(app);
 registerTrcRoutes(app);
 registerPoeCostsRoutes(app);
