@@ -1,4 +1,4 @@
-const { readPort } = require('../shared/ports');
+const { readPort, ratePorts } = require('../shared/ports');
 const axios = require("axios");
 
 // =====================================================
@@ -194,7 +194,7 @@ module.exports = function registerMailBookingRoutes(app) {
 
       const portPages = await queryDatabase(PORT_CODE_DB_ID);
 
-      const options = portPages
+      const options = ratePorts(portPages)
         .map(page => {
           const props = page.properties || {};
 

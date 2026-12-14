@@ -16,13 +16,9 @@ const matchesPoe = (codes, poe) => {
   const target = comparable(poe);
   return !!target && codes.some(code => comparable(code).includes(target));
 };
-const rootCode = value => comparable(value).replace(/\(VIA[^)]*\)$/, '');
-// 체크박스는 같은 항구의 대체 행이 있을 때만 사용합니다. 쉼표로 묶인 코드도 각각 비교합니다.
+// 운임조회와 부킹메일에서는 도착지비용 전용 항구를 제외합니다.
 const destinationOnly = page => page.properties?.['도착지비용']?.checkbox === true;
 function ratePorts(pages) {
-  const entries = pages.map(page => ({page, codes: readPort(page.properties).baseCodes.map(rootCode).filter(Boolean)}));
-  const counts = new Map();
-  for (const entry of entries) for (const code of new Set(entry.codes)) counts.set(code, (counts.get(code) || 0) + 1);
-  return entries.filter(({page,codes}) => !destinationOnly(page) || !codes.some(code => counts.get(code) > 1)).map(entry => entry.page);
+  return pages.filter(page => !destinationOnly(page));
 }
 module.exports = { splitCodes, baseCode, readPort, matchesPoe, destinationOnly, ratePorts };
