@@ -11,7 +11,7 @@ function dateValue(value) {
     return d && d.y >= 2000 ? `${d.y}-${pad(d.m)}-${pad(d.d)}${d.H || d.M ? `T${pad(d.H)}:${pad(d.M)}` : ''}` : '';
   }
   const text = clean(value);
-  const iso = text.match(/\b(20\d{2})\s*[-/]\s*(\d{1,2})\s*[-/]\s*(\d{1,2})\b(?:[T\s]+(\d{1,2}):(\d{2}))?/);
+  const iso = text.match(/\b(20\d{2})\s*[-/]\s*(\d{1,2})\s*[-/]\s*(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2}))?\b/);
   if (iso) return `${iso[1]}-${pad(iso[2])}-${pad(iso[3])}${iso[4] ? `T${pad(iso[4])}:${iso[5]}` : ''}`;
   const english = text.match(/\b(\d{1,2})[- ]([A-Z]{3})[- ](20\d{2})\b(?:,?\s+(\d{1,2}):(\d{2})\s*(AM|PM)?)?/i);
   if (!english) return '';
@@ -42,11 +42,68 @@ function sailing(values) {
   };
 }
 
+function ooclDate(value, reference, direction) {
+  const match = clean(value).match(/^(\d{1,2}) ([a-z]{3}) \([a-z]{3}\)(?: (\d{2}):(\d{2}))?$/i);
+  if (!match) return '';
+  const [, day, monthName, hour, minute] = match;
+  const month = months.indexOf(monthName.toUpperCase()) + 1;
+  if (!month) return '';
+  const year = Number(reference.slice(0, 4));
+  const candidates = [year - 1, year, year + 1]
+    .map(y => `${y}-${pad(month)}-${pad(day)}`)
+    .filter(date => new Date(date).toISOString().slice(0, 10) === date);
+  const target = Date.parse(reference.slice(0, 10));
+  const date = candidates
+    .filter(candidate => !direction || (Date.parse(candidate) - target) * direction >= 0)
+    .sort((a, b) => Math.abs(Date.parse(a) - target) - Math.abs(Date.parse(b) - target))[0];
+  return date && hour ? `${date}T${hour}:${minute}` : date || '';
+}
+
+function ooclRows(rows) {
+  const heading = rows.flat().map(clean).find(value => /^Sailing from /i.test(value));
+  const range = heading?.match(/Sailing from (\d{1,2}) ([a-z]+), (20\d{2})/i);
+  const start = range && dateValue(`${range[1]} ${range[2].slice(0, 3)} ${range[3]}`);
+  const header = rows.findIndex(row => row.includes('ETD at POL') && row.includes('Vessel Voyage'));
+  if (!start || header < 0) return [];
+
+  const column = name => rows[header].indexOf(name);
+  const output = [];
+  for (let i = header + 1; i + 1 < rows.length; i++) {
+    const first = rows[i];
+    const second = rows[i + 1];
+    const si = clean(second[column('Cutoff')]).match(/^SI Cutoff:\s*(.*)$/i);
+    if (!si || !/^CY Cutoff:/i.test(clean(first[column('Cutoff')]))) continue;
+    const departure = ooclDate(first[column('ETD at POL')], start);
+    if (!departure) continue;
+    const arrival = ooclDate(second[column('Destination')], departure, 1);
+    const transfer = clean(first[column('Transshipment Port')]);
+    const vessels = [first[column('Vessel Voyage')], second[column('Vessel Voyage')]].map(clean);
+    const item = sailing({
+      departure,
+      arrival,
+      cutoff: ooclDate(si[1], departure, -1) || '미제공',
+      transit: first[column('Est. Transit Time')],
+      vessels: transfer && vessels[1] ? vessels : vessels.slice(0, 1),
+      loading: clean(first[column('Origin')]),
+      discharge: clean(first[column('Destination')]),
+      transfers: transfer ? [transfer] : [],
+      route: [first[column('Service')], second[column('Service')]].map(clean)
+    });
+    if (item) output.push(item);
+    i++;
+  }
+  return output;
+}
+
 function spreadsheetRows(bytes, carrier) {
   const book = XLSX.read(bytes, { type: 'buffer' });
   const output = [];
   for (const sheet of Object.values(book.Sheets)) {
     const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: false });
+    if (carrier === 'OOCL') {
+      output.push(...ooclRows(rows));
+      continue;
+    }
     const index = rows.findIndex(row => row.some(cell => ['부산 etd', 'vessel/voyage', 'voyage ref.'].includes(clean(cell).toLowerCase())));
     if (index < 0) continue;
     const headers = rows[index].map(cell => clean(cell).toLowerCase().replace(/\s+/g, ' '));
