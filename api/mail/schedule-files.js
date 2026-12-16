@@ -135,11 +135,56 @@ function spreadsheetRows(bytes, carrier) {
   return output;
 }
 
+function coscoDirectRows(items, heading, ports) {
+  const headers = items.filter(item => Math.abs(item.y - heading.y) < 2);
+  const vesselHeader = headers.find(item => item.value === 'Vessel/Service/Voyage');
+  const availableHeader = headers.find(item => item.value === 'Available');
+  if (!vesselHeader || !availableHeader) return [];
+
+  const body = items.filter(item => item.y < heading.y - 2);
+  const voyageLeft = (vesselHeader.x + heading.x) / 2;
+  const voyageRight = (heading.x + availableHeader.x) / 2;
+  const voyage = body.filter(item => item.x >= voyageLeft && item.x < voyageRight)
+    .sort((a, b) => b.y - a.y);
+  const anchors = voyage.filter(item => /^\d{4}-\d{2}-\d{2}$/.test(item.value) &&
+    body.some(other => other.x < voyageLeft && Math.abs(other.y - item.y) < 2 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(other.value)));
+
+  return anchors.flatMap((anchor, index) => {
+    const nextY = anchors[index + 1]?.y ?? -Infinity;
+    const segment = voyage.filter(item => item.y <= anchor.y + 1 && item.y > nextY + 1);
+    const dates = segment.filter(item => /^\d{4}-\d{2}-\d{2}$/.test(item.value));
+    const timeAfter = item => segment[segment.indexOf(item) + 1]?.value.match(/^\d{2}:\d{2}/)?.[0] || '';
+    const cutoff = body.find(item => item.x < voyageLeft && Math.abs(item.y - anchor.y) < 2 &&
+      /^\d{4}-\d{2}-\d{2}$/.test(item.value));
+    if (dates.length !== 2 || !cutoff || !segment.some(item => item.value === 'Direct')) return [];
+
+    const cutoffTime = body.find(item => Math.abs(item.x - cutoff.x) < 2 && item.y < cutoff.y &&
+      cutoff.y - item.y < 15 && /^\d{2}:\d{2}$/.test(item.value));
+    const vessel = body.filter(item => item.x > cutoff.x + 2 && item.x < voyageLeft &&
+      item.y <= anchor.y + 1 && item.y > nextY + 1).sort((a, b) => b.y - a.y)
+      .map(item => item.value).join(' ');
+    const [vesselName, service, voyageNumber] = vessel.split('/').map(clean);
+    const row = sailing({
+      departure: [dates[0].value, timeAfter(dates[0])].join(' '),
+      arrival: [dates[1].value, timeAfter(dates[1])].join(' '),
+      genericCutoff: [cutoff.value, cutoffTime?.value].filter(Boolean).join(' '),
+      transit: segment.find(item => /^Transit \d+/i.test(item.value))?.value,
+      vessels: [[vesselName, voyageNumber].filter(Boolean).join(' ')],
+      loading: ports?.[1],
+      discharge: ports?.[2],
+      route: [service || '']
+    });
+    return row ? [row] : [];
+  });
+}
+
 async function pdfRows(bytes) {
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true });
   const output = [];
   let legs = [];
+  let directPorts;
   const flush = () => {
     if (!legs.length) return;
     const first = legs[0];
@@ -159,6 +204,12 @@ async function pdfRows(bytes) {
       const items = (await page.getTextContent()).items.filter(i => i.str?.trim()).map(i => ({
         value: i.str.trim(), x: i.transform[4], y: i.transform[5]
       }));
+      const directHeading = items.find(item => item.value === 'Voyage Info');
+      if (directHeading) {
+        directPorts ||= items.map(item => item.value.match(/^COSCO \| (.+?) → (.+?) \| DIRECT$/i)).find(Boolean);
+        output.push(...coscoDirectRows(items, directHeading, directPorts));
+        continue;
+      }
       const top = items.find(i => i.value === 'ID' && items.some(j => j.value === 'ETA' && Math.abs(j.y - i.y) < 2));
       if (!top) continue;
       const columns = items.filter(i => Math.abs(i.y - top.y) < 2).sort((a,b) => a.x - b.x);
