@@ -101,9 +101,25 @@ module.exports = function registerBookingSchedules(app) {
           const url = file.type === 'file' && file.file?.url;
           const extension = file.name?.match(/\.(xlsx|xls|pdf)$/i)?.[1]?.toLowerCase();
           if (!url || !extension || new URL(url).protocol !== 'https:') throw new Error('Unsupported attachment');
-          const { data } = await axios.get(url, { responseType: 'arraybuffer', timeout: 10000, maxContentLength: 20 * 1024 * 1024, maxRedirects: 0 });
+          let data;
+          try {
+            ({ data } = await axios.get(url, {
+              responseType: 'arraybuffer', timeout: 10000, maxContentLength: 20 * 1024 * 1024, maxRedirects: 0
+            }));
+          } catch (error) {
+            console.warn('Carrier attachment download failed', entry.carrier, entry.poe,
+              error.response?.status || error.code || error.name);
+            throw error;
+          }
           const bytes = Buffer.from(data);
-          const rows = extension === 'pdf' ? await pdfRows(bytes) : spreadsheetRows(bytes, entry.carrier);
+          let rows;
+          try {
+            rows = extension === 'pdf' ? await pdfRows(bytes) : spreadsheetRows(bytes, entry.carrier);
+          } catch (error) {
+            console.warn('Carrier attachment parse failed', entry.carrier, entry.poe, extension,
+              error.code || error.name, extension === 'pdf' ? error.message : '');
+            throw error;
+          }
           return rows.filter(row => row.departureDate.slice(0, 10) >= startDate &&
             (!row.docuCutOffTime || row.docuCutOffTime.slice(0, 10) >= startDate))
             .map(row => ({ ...row, dischargePortName: row.dischargePortName || entry.destinationName || entry.poe,

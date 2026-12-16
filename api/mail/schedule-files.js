@@ -180,6 +180,12 @@ function coscoDirectRows(items, heading, ports) {
 }
 
 async function pdfRows(bytes) {
+  const canvas = require('@napi-rs/canvas');
+  globalThis.DOMMatrix ??= canvas.DOMMatrix;
+  globalThis.ImageData ??= canvas.ImageData;
+  globalThis.Path2D ??= canvas.Path2D;
+  // Load the worker explicitly so Vercel includes it in the function bundle.
+  globalThis.pdfjsWorker ??= await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
   const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = getDocument({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: true });
   const output = [];
