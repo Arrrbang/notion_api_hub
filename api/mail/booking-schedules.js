@@ -34,6 +34,32 @@ async function querySchedules(codes) {
   return pages;
 }
 
+function earliestOoclConnections(schedules) {
+  const winners = [];
+  const indexes = new Map();
+
+  for (const schedule of schedules) {
+    const firstVessel = schedule.vessels?.[0]?.vesselName;
+    if (schedule.carrier !== 'OOCL' || !firstVessel) {
+      winners.push(schedule);
+      continue;
+    }
+
+    const connection = [firstVessel, schedule.transshipPortName || '']
+      .map(value => value.trim().replace(/\s+/g, ' ').toUpperCase());
+    const key = JSON.stringify([schedule.poe, ...connection]);
+    const index = indexes.get(key);
+    if (index === undefined) {
+      indexes.set(key, winners.length);
+      winners.push(schedule);
+    } else if (schedule.arrivalDate < winners[index].arrivalDate) {
+      winners[index] = schedule;
+    }
+  }
+
+  return winners;
+}
+
 module.exports = function registerBookingSchedules(app) {
   app.get('/api/mail/booking/carrier-schedules', async (req, res) => {
     const { portId, from, startDate } = req.query;
@@ -91,7 +117,7 @@ module.exports = function registerBookingSchedules(app) {
           }
         });
       }
-      return res.json({ ok: true, codes, schedules, issues });
+      return res.json({ ok: true, codes, schedules: earliestOoclConnections(schedules), issues });
     } catch (error) {
       console.warn('Carrier schedule lookup failed', error.response?.status || error.code || error.name);
       return res.status(502).json({ ok: false, error: '노션 선사 스케줄 조회에 실패했습니다. DB 연결 권한을 확인하세요.' });
