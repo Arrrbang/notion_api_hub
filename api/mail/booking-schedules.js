@@ -1,6 +1,7 @@
 const axios = require('axios');
 const { readPort } = require('../shared/ports');
 const { spreadsheetRows, pdfRows } = require('./schedule-files');
+const { subscriptionPorts } = require('./oocl-subscription');
 
 const scheduleSource = '4370b101-91ce-8061-a24f-000bbcc2ec70';
 const portSource = '36e0b101-91ce-80a3-8c4d-000b97c8b2a4';
@@ -17,9 +18,15 @@ function options() {
   };
 }
 
-async function querySchedules(codes) {
+async function querySchedules(codes, includeSubscriptions) {
   const pages = [];
   const predicates = codes.map(code => ({ property: 'POE', select: { equals: code } }));
+  if (includeSubscriptions) {
+    predicates.push({ and: [
+      { property: 'POE', select: { is_empty: true } },
+      { property: '선사', select: { equals: 'OOCL' } }
+    ] });
+  }
   let cursor;
   do {
     const response = await axios.post(`${api}/data_sources/${scheduleSource}/query`, {
@@ -45,7 +52,7 @@ function earliestOoclConnections(schedules) {
       continue;
     }
 
-    const connection = [firstVessel, schedule.transshipPortName || '']
+    const connection = [firstVessel, schedule.vessels[0].voyageNumber || "", schedule.transshipPortName || '']
       .map(value => value.trim().replace(/\s+/g, ' ').toUpperCase());
     const key = JSON.stringify([schedule.poe, ...connection]);
     const index = indexes.get(key);
@@ -77,18 +84,28 @@ module.exports = function registerBookingSchedules(app) {
       if (!codes.length) return res.json({ ok: true, schedules: [], issues: [] });
 
       const latest = new Map();
-      for (const page of await querySchedules(codes)) {
+      for (const page of await querySchedules(codes, from === 'KRPUS')) {
         const p = page.properties;
         const carrier = p['선사']?.select?.name;
         const poe = p.POE?.select?.name;
         const pol = p['출발항']?.select?.name?.toUpperCase();
         const files = p['파일과 미디어']?.files || [];
-        const key = JSON.stringify([carrier, poe]);
-        if (carrier && origins[from].includes(pol) && files.length && !latest.has(key)) {
-          latest.set(key, {
-            carrier, poe, files, sourceUrl: page.url, snapshotDate: p['조회일']?.date?.start || '',
-            destinationName: p['제목']?.title?.map(x => x.plain_text).join('').split('→').at(-1)?.split('|')[0].trim()
-          });
+        if (!carrier || !origins[from].includes(pol) || !files.length) continue;
+        const entry = {
+          carrier, poe, files, sourceUrl: page.url, snapshotDate: p['조회일']?.date?.start || '',
+          destinationName: p['제목']?.title?.map(x => x.plain_text).join('').split('→').at(-1)?.split('|')[0].trim()
+        };
+        if (poe) {
+          const key = JSON.stringify([carrier, poe]);
+          if (!latest.has(key)) latest.set(key, entry);
+          continue;
+        }
+        if (carrier !== 'OOCL' || !entry.snapshotDate) continue;
+        for (const file of files) {
+          const ports = subscriptionPorts(file.name);
+          if (!ports || !Object.values(ports).some(code => codes.includes(code))) continue;
+          const key = file.name.trim().toUpperCase();
+          if (!latest.has(key)) latest.set(key, { ...entry, files: [file], subscription: true });
         }
       }
 
@@ -114,16 +131,16 @@ module.exports = function registerBookingSchedules(app) {
           const bytes = Buffer.from(data);
           let rows;
           try {
-            rows = extension === 'pdf' ? await pdfRows(bytes) : spreadsheetRows(bytes, entry.carrier);
+            const subscription = entry.subscription ? { filename: file.name, snapshotDate: entry.snapshotDate, codes } : undefined;
+            rows = extension === 'pdf' ? await pdfRows(bytes, subscription) : spreadsheetRows(bytes, entry.carrier);
           } catch (error) {
             console.warn('Carrier attachment parse failed', entry.carrier, entry.poe, extension,
               error.code || error.name, extension === 'pdf' ? error.message : '');
             throw error;
           }
-          return rows.filter(row => row.departureDate.slice(0, 10) >= startDate &&
-            (!row.docuCutOffTime || row.docuCutOffTime.slice(0, 10) >= startDate))
-            .map(row => ({ ...row, dischargePortName: row.dischargePortName || entry.destinationName || entry.poe,
-              carrier: entry.carrier, poe: entry.poe, sourceUrl: entry.sourceUrl, snapshotDate: entry.snapshotDate }));
+          return rows.map(row => ({ ...row, dischargePortName: row.dischargePortName || entry.destinationName || entry.poe,
+            carrier: entry.carrier, poe: row.poe || entry.poe, sourceUrl: entry.sourceUrl, snapshotDate: entry.snapshotDate,
+            subscription: !!entry.subscription }));
         }));
         results.forEach((result, i) => {
           if (result.status === 'fulfilled') schedules.push(...result.value);
@@ -133,7 +150,23 @@ module.exports = function registerBookingSchedules(app) {
           }
         });
       }
-      return res.json({ ok: true, codes, schedules: earliestOoclConnections(schedules), issues });
+      const latestOocl = new Map();
+      for (const row of schedules) {
+        if (row.carrier !== 'OOCL') continue;
+        const previous = latestOocl.get(row.poe);
+        if (!previous || row.snapshotDate > previous.snapshotDate ||
+            (row.snapshotDate === previous.snapshotDate && previous.subscription && !row.subscription)) {
+          latestOocl.set(row.poe, row);
+        }
+      }
+      const eligible = schedules.filter(row => {
+        const latest = latestOocl.get(row.poe);
+        return (row.carrier !== 'OOCL' ||
+            (row.snapshotDate === latest.snapshotDate && row.sourceUrl === latest.sourceUrl && row.subscription === latest.subscription)) &&
+          row.departureDate.slice(0, 10) >= startDate &&
+          (!row.docuCutOffTime || row.docuCutOffTime.slice(0, 10) >= startDate);
+      }).map(({ subscription, ...row }) => row);
+      return res.json({ ok: true, codes, schedules: earliestOoclConnections(eligible), issues });
     } catch (error) {
       console.warn('Carrier schedule lookup failed', error.response?.status || error.code || error.name);
       return res.status(502).json({ ok: false, error: '노션 선사 스케줄 조회에 실패했습니다. DB 연결 권한을 확인하세요.' });

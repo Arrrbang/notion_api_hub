@@ -179,7 +179,7 @@ function coscoDirectRows(items, heading, ports) {
   });
 }
 
-async function pdfRows(bytes) {
+async function pdfRows(bytes, subscription) {
   const canvas = require('@napi-rs/canvas');
   globalThis.DOMMatrix ??= canvas.DOMMatrix;
   globalThis.ImageData ??= canvas.ImageData;
@@ -205,6 +205,10 @@ async function pdfRows(bytes) {
   };
   try {
     const pdf = await task.promise;
+    if (subscription) {
+      const { subscriptionRows } = require('./oocl-subscription');
+      return await subscriptionRows(pdf, subscription.filename, subscription.snapshotDate, subscription.codes);
+    }
     for (let n = 1; n <= pdf.numPages; n++) {
       const page = await pdf.getPage(n);
       const items = (await page.getTextContent()).items.filter(i => i.str?.trim()).map(i => ({
