@@ -1,25 +1,16 @@
-# NOTION API HUB (Country Costs)
+# NOTION API HUB
 
-노션의 국가별 데이터베이스에서 `20FT / 40HC / MIN CBM / PER CBM / FIXED` 열 값을
-"항목(CDS/SHC/DRC ...)" 기준으로 뽑아 JSON으로 제공하는 API.
+## 도착지 비용 조회 (DEST_RATE)
 
-## 준비
-1) 노션 상위 페이지에 Integration 공유 → 하위에 국가별 DB 배치
-2) 각 DB의 ID를 `config/db-map.json`에 매핑
-3) Vercel 환경변수 `NOTION_TOKEN` 등록
-4) (옵션) `CORS_ALLOW_ORIGINS`, `CACHE_TTL_SECONDS` 설정
-
-## 엔드포인트
+- 대표 Notion DB: `4000b10191ce801c8ed9e2df011bf664`
+- 국가별 `타리프 DB ID`, `위경도 DB ID`를 대표 DB에서 읽습니다.
+- 환경변수: `NOTION_API_KEY` 또는 `NOTION_TOKEN`.
 - Health: `/api/health`
-- 디버그(열 확인): `/api/notion/list-columns?country=TEST국가`
-- **코스트 조회(핵심)**: `/api/costs/{country}?type=20FT`
+- 국가: `/api/dest-rate/countries`
+- 지역: `/api/dest-rate/countries/:countryId/regions`
+- 선택 목록: `/api/dest-rate/countries/:countryId/tariff-options`
+- 비용 결과: `/api/dest-rate/table`
 
-### 응답 형태(예)
-```json
-{
-  "ok": true,
-  "country": "TEST국가",
-  "type": "20FT",
-  "values": { "CDS": 120, "SHC": 45, "DRC": 380 },
-  "rows": [{ "item":"CDS", "20FT":120, "40HC":null, "MIN CBM":null, "PER CBM":null, "FIXED":null }]
-}
+비용 엔진: `api/destination/dest_table.js`.
+
+구형 비용 API, 고정 DB 매핑 및 이전 엔트리 원본은 `_backup/legacy-destination-costs-20261222/`에 보관했습니다. 백업은 실행 경로에 연결하지 않습니다.
